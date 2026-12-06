@@ -159,6 +159,21 @@ function save() {
 function loadSaved() { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } }
 const name = i => (S.names[i] || "").trim() || DEF[i];
 const matchCat = () => CAT[(S.match && S.match.cat) || S.cat];
+// Winter look: on while Winter is picked on setup, and for the whole of a Winter match.
+function winterOn() {
+  return (S.phase === "setup" ? S.mode : S.match && S.match.mode) === "winter";
+}
+// Race clock, Winter only: 4270 ms → "0:04.27", hundredths cut.
+const raceTime = ms => { const h = Math.floor(ms / 10), s = Math.floor(h / 100); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}.${String(h % 100).padStart(2, "0")}`; };
+// Split to the other racer, as on TV: minus and green when faster, plus and red when slower. Taken from the shown
+// (cut) times, so 0:02.59 against 0:01.59 reads +1.00.
+const raceGap = (ms, other) => { const a = Math.floor(ms / 10), b = Math.floor(other / 10), d = Math.abs(a - b), cls = a < b ? "ahead" : a > b ? "behind" : "even"; return { txt: `${cls === "ahead" ? "−" : cls === "behind" ? "+" : ""}${Math.floor(d / 100)}.${String(d % 100).padStart(2, "0")}`, cls }; };
+// Verdict chips for a right answer: its time, plus the split when the round's first racer also answered right.
+const raceChips = (a, p) => {
+  if (a.ms == null) return "";
+  const o = S.turn === 1 && S.ans[1 - p][S.round], g = o && o.ok && o.ms != null ? raceGap(a.ms, o.ms) : null;
+  return `<span class="race">${raceTime(a.ms)}</span>${g ? `<span class="race ${g.cls}">${g.txt}</span>` : ""}`;
+};
 const who = () => (S.first + S.turn) % 2;
 const qpts = i => S.ans[i].reduce((s, a) => s + (a ? a.pts : 0), 0);
 const total = i => qpts(i) + S.bonus[i];
@@ -241,7 +256,7 @@ function startGame() {
 }
 function beginTurn() {
   const p = who(), q = byId.get(S.qs[p][S.round]);
-  S.cur = { p, id: q.id, opts: shuffle(q.a), pick: null, locked: false, end: 0 };
+  S.cur = { p, id: q.id, opts: shuffle(q.a), pick: null, locked: false, end: 0, t0: S.timer ? 0 : Date.now() };   // t0: answering starts
   S.phase = S.timer ? "handoff" : "question";
   render();
   camera();
@@ -250,7 +265,7 @@ async function startClock() {
   S.phase = "question"; S.cur.end = 0;
   render();
   await camera(650);
-  if (S.phase === "question" && S.cur && !S.cur.locked) { S.cur.end = Date.now() + S.timer * 1000; runClock(); save(); }
+  if (S.phase === "question" && S.cur && !S.cur.locked) { S.cur.t0 = Date.now(); S.cur.end = S.cur.t0 + S.timer * 1000; runClock(); save(); }
 }
 function choose(i) {
   if (!S.cur || S.cur.locked || S.phase !== "question") return;
@@ -261,7 +276,7 @@ function lock(timeUp) {
   if (!S.cur || S.cur.locked) return;
   const q = byId.get(S.cur.id), p = S.cur.p, i = S.cur.pick;
   const txt = i == null ? null : S.cur.opts[i], ok = txt === q.a[0];
-  S.ans[p][S.round] = { pick: txt, ok, pts: ok ? TIER[q.t].p : 0, late: !!timeUp && i == null };
+  S.ans[p][S.round] = { pick: txt, ok, pts: ok ? TIER[q.t].p : 0, late: !!timeUp && i == null, ms: ok && S.cur.t0 ? Date.now() - S.cur.t0 : null };
   S.cur.locked = true; S.phase = "answered";
   haptic();
   render();
@@ -555,11 +570,28 @@ function render() {
   for (const v of ["v-setup", "v-game", "v-tb", "v-res"]) $(v).hidden = v !== SCREENS[S.phase];
   document.documentElement.style.overflow = SCREENS[S.phase] === "v-game" ? "hidden" : "";
   document.documentElement.dataset.screen = SCREENS[S.phase];   // lets the status bar area match the screen
+  const w = winterOn();
+  if (document.documentElement.classList.contains("winter") !== w) {   // the globes cache their colours: repaint them
+    document.documentElement.classList.toggle("winter", w);
+    if (w) paintSnow();
+    PAL = null;
+    for (const g of [G.hero, G.game, G.tb]) if (g) g.draw();
+  }
   if (S.phase === "setup") renderSetup();
   else if (S.phase === "tiebreak") renderTB();
   else if (S.phase === "results") renderRes();
   else renderGame();
   save();
+}
+// Winter snow: one set of flakes for both layers (lists and game), made the first time Winter turns on.
+// Negative delays start every flake mid-fall; --y is where it rests when Reduce Motion stops the fall.
+function paintSnow() {
+  if ($("snow").firstChild) return;
+  const r = (a, b, d = 1) => (a + Math.random() * (b - a)).toFixed(d);
+  $("snow").innerHTML = $("snow-g").innerHTML = Array.from({ length: 40 }, () =>
+    `<i style="--x:${r(0, 100)}vw;--y:${r(2, 96)}vh;--s:${r(3, 7.5)}px;--t:${r(7, 14)}s;--d:-${r(0, 14)}s;--o:${r(.5, .95, 2)};--dx:${r(-40, 40, 0)}px"></i>`).join("");
+  const bulbs = ["#fff1b8", "#ff4d4d", "#f4c430", "#34c759", "#5ab0ff"];   // warm white, red, gold, green, blue
+  $("lights").innerHTML = Array.from({ length: 40 }, (_, i) => `<i style="--i:${i};--c:${bulbs[i % 5]};--d:-${r(0, 2.6)}s"></i>`).join("");
 }
 function renderSetup() {
   clearInterval(tick);
@@ -688,7 +720,8 @@ function renderGame() {
   renderCap();
   const p = S.cur.p, q = byId.get(S.cur.id), T = TIER[q.t], c = matchCat();
   const ring = S.timer && S.phase === "question" && !S.cur.locked ? `<div class="ring" id="ring"><svg viewBox="0 0 36 36"><circle class="tr" cx="18" cy="18" r="15.5"/><circle class="pr" id="ring-p" cx="18" cy="18" r="15.5" stroke-dasharray="97.4" stroke-dashoffset="0"/></svg><span id="ring-s">${S.timer}</span></div>` : "";
-  $("turn").innerHTML = `${flagHTML(p)}<span class="who"><b>${esc(name(p))}</b><small>${esc(c.name)}${S.match.mode ? " · " + MODES.find(m => m.id === S.match.mode).name : ""}</small></span><span class="lvl">${barsHTML(q.t)}${T.n} · ${T.p}</span>${ring}`;
+  const winter = winterOn();
+  $("turn").innerHTML = `${flagHTML(p)}<span class="who"><b>${esc(name(p))}</b><small>${winter ? `<span class="bib">Bib ${p + 1}</span>` : ""}${esc(c.name)}${S.match.mode ? " · " + MODES.find(m => m.id === S.match.mode).name : ""}</small></span><span class="lvl">${barsHTML(q.t)}${T.n} · ${T.p}</span>${ring}`;
   const hand = S.phase === "handoff";
   $("handoff").hidden = !hand; $("play").hidden = hand; $("turn").hidden = hand;
   if (hand) {
@@ -713,7 +746,7 @@ function renderGame() {
     $("fb").hidden = !locked;
     if (locked) {
       $("verdict").className = "verdict " + (a.ok ? "ok" : "bad");
-      $("verdict").innerHTML = a.ok ? `<span class="dot">${icon("check")}</span>Correct<span class="gain">+${a.pts}</span>` : `<span class="dot">${icon("x")}</span>${a.late ? "Time’s Up" : "Not Quite"}`;
+      $("verdict").innerHTML = a.ok ? `<span class="dot">${icon("check")}</span>Correct${winter ? raceChips(a, p) : ""}<span class="gain">+${a.pts}</span>` : `<span class="dot">${icon("x")}</span>${a.late ? "Time’s Up" : "Not Quite"}${winter ? `<span class="race out">${a.late ? "DNF" : "DSQ"}</span>` : ""}`;
       $("fact").innerHTML = `${a.ok ? "" : `<b>${esc(q.a[0])}.</b> `}${esc(q.f)}`;
       const last = S.turn === 1 && S.round === ROUNDS - 1;
       $("next").textContent = last ? (total(0) === total(1) ? "Tied! Go to the Shoot-Out" : `See Who Takes Game ${S.gi + 1}`) : `Pass to ${name(1 - p)}`;
@@ -870,11 +903,17 @@ function baitColours(code) {
   return [hex(k1), hex(k2), own ? hex(lum(own) < .1 ? lift(own, .3) : own) : hex(k1)];
 }
 let countT = 0, raf = 0, baitMN = 0;
+// The bait's big words: g games for the winner, s for the loser. Winter speaks race.
+function baitWords(over, g, s, winter) {
+  if (winter) return over ? (s === 0 ? [`${g}–0`, "SWEEP", "never even made the second run 💀"] : ["GOLD", "MEDAL", "top of the podium, no cap"])
+    : g === 2 ? ["GREEN", "x2", "one more run and it’s over fr"] : ["GREEN", "LIGHT", "fastest down the hill ⛷️"];
+  return over ? (s === 0 ? [`${g}–0`, "SWEEP", "didn’t win a single game 💀"] : ["GAME", "OVER", "series locked, no cap"])
+    : g === 2 ? ["GG", "x2", "one more and it’s over fr"] : ["GG", "EZ", "light work, no cap"];
+}
 function bait() {
   const t = [total(0), total(1)], M = S.match, W = t[0] > t[1] ? 0 : 1, L = 1 - W, g = M.wins[W], s = M.wins[L], over = M.over, c = matchCat();
   const right = i => S.ans[i].filter(a => a && a.ok).length;
-  const [w1, w2, sub] = over ? (s === 0 ? [`${g}–0`, "SWEEP", "didn’t win a single game 💀"] : ["GAME", "OVER", "series locked, no cap"])
-    : g === 2 ? ["GG", "x2", "one more and it’s over fr"] : ["GG", "EZ", "light work, no cap"];
+  const winter = winterOn(), [w1, w2, sub] = baitWords(over, g, s, winter);
   const perfect = right(W) === ROUNDS;   // egg: a flawless game earns the Cartographer stamp
   $("bt-g1").textContent = w1; $("bt-g2").textContent = w2; $("bt-sub").textContent = perfect ? `${ROUNDS} for ${ROUNDS}. Didn’t even need the map 🧭` : sub;
   for (const id of ["bt-g1", "bt-g2"]) $(id).classList.toggle("long", $(id).textContent.length > 3);
@@ -885,28 +924,36 @@ function bait() {
     $("bt-b1").innerHTML = "Dead even on <em>questions</em>";
     $("bt-b2").innerHTML = `then lost the shoot-out by <em>${fmt(Math.abs(S.tb.err[0] - S.tb.err[1]))}&nbsp;km</em>`;
   } else {
-    $("bt-b1").innerHTML = "Same <em>category</em>.";
-    $("bt-b2").innerHTML = "<em>Different</em> league.";
+    $("bt-b1").innerHTML = winter ? "Same <em>course</em>." : "Same <em>category</em>.";
+    $("bt-b2").innerHTML = winter ? "<em>Different</em> speed." : "<em>Different</em> league.";
   }
   $("bt-wf").innerHTML = flagHTML(W).replace(/^<span class="flag"/, "<span"); $("bt-lf").innerHTML = flagHTML(L).replace(/^<span class="flag"/, "<span");
   $("bt-wr").textContent = `${right(W)}/${ROUNDS} right`; $("bt-lr").textContent = `${right(L)}/${ROUNDS} right`;
   // the loser's misses, easiest first: those hurt the most
   const miss = S.qs[L].map((id, r) => ({ q: byId.get(id), a: S.ans[L][r] })).filter(x => x.a && !x.a.ok).sort((x, y) => x.q.t - y.q.t).slice(0, 3);
-  $("bt-rc").innerHTML = miss.length ? miss.map((x, n) => `<div class="rc" style="--d:${(0.35 + n * 0.75).toFixed(2)}s;--r:${[-2.5, 1.8, -1.2][n]}deg">${x.q.map && GEO.ok ? `<canvas data-q="${esc(x.q.id)}"></canvas>` : ""}<div><p class="rc-tier">${x.q.t === LEVELS[0] ? "Only a Medium one 💀" : TIER[x.q.t].n + " question"}</p><p class="rc-q">${esc(x.q.q)}</p><p class="rc-you">you said <s>${x.a.pick == null ? "nothing, time ran out" : esc(x.a.pick)}</s></p><p class="rc-real">it’s ${esc(x.q.a[0])}</p></div><b class="rc-stamp">Wrong</b></div>`).join("")
+  $("bt-rc").innerHTML = miss.length ? miss.map((x, n) => `<div class="rc" style="--d:${(0.35 + n * 0.75).toFixed(2)}s;--r:${[-2.5, 1.8, -1.2][n]}deg">${x.q.map && GEO.ok ? `<canvas data-q="${esc(x.q.id)}"></canvas>` : ""}<div><p class="rc-tier">${x.q.t === LEVELS[0] ? "Only a Medium one 💀" : TIER[x.q.t].n + " question"}</p><p class="rc-q">${esc(x.q.q)}</p><p class="rc-you">you said <s>${x.a.pick == null ? "nothing, time ran out" : esc(x.a.pick)}</s></p><p class="rc-real">it’s ${esc(x.q.a[0])}</p></div><b class="rc-stamp">${winter ? "DSQ" : "Wrong"}</b></div>`).join("")
     : `<div class="rc" style="--d:.35s;--r:-1.5deg"><div><p class="rc-tier">Zero wrong answers</p><p class="rc-q">Perfect game and still took the L.</p><p class="rc-real">Couldn’t even guess a distance 💀</p></div></div>`;
-  $("bt-stamp").textContent = perfect ? "Cartographer" : over ? (s === 0 ? "Clean sweep" : "Skill issue") : g === 2 ? "Skill issue x2" : "Skill issue";
+  $("bt-stamp").textContent = perfect ? "Cartographer" : over && winter ? "Crystal Globe" : over ? (s === 0 ? "Clean sweep" : "Skill issue") : g === 2 ? "Skill issue x2" : "Skill issue";
   $("bt-stamp").classList.toggle("gold", perfect);
+  $("bt-stamp").classList.toggle("crystal", !perfect && over && winter);
+  $("bt-rh").textContent = winter ? "Missed gates" : "The receipts";
+  $("bt-tkl").textContent = winter ? "Live from the finish" : "Breaking";
+  $("bt-pod").hidden = !winter;
+  if (winter) { $("bt-p1").textContent = name(W); $("bt-p2").textContent = name(L); }
   const [byeEnd, byeMid] = bye(S.flags[W]);
   $("bt-bye").textContent = `${over ? byeEnd : byeMid}, ${name(L)} 👋`;
-  $("bt-chain").textContent = over ? "Ratio + L + skill issue + touch a map" : `Ratio + L + skill issue + ${toWin() - g} more to go`;
+  $("bt-chain").textContent = over ? `Ratio + L + skill issue + touch ${winter ? "snow" : "a map"}` : `Ratio + L + skill issue + ${toWin() - g} more to go`;
   $("bt-fs").textContent = `Game ${S.gi + 1} on ${c.name}: ${name(W)} ${t[W]} : ${t[L]} ${name(L)}, series ${g}–${s}`;
   $("bt-again").textContent = over ? "Run it back?" : `Game ${S.gi + 2}, If You Dare`;
-  const tk = over
+  const tk = winter ? (over
+    ? `${name(W)} takes the Crystal Globe, ${g}–${s} +++ ${home(S.flags[W]).name} on top of the podium +++ Green light all the way +++ ${name(L)} straddled a gate +++`
+    : `${name(W)} wins run ${S.gi + 1} +++ Standings: ${name(W)} ${g} : ${s} ${name(L)} +++ Fastest down the hill +++ ${name(L)} still looking for the line +++`)
+    : over
     ? `${name(W)} wins the best of ${2 * toWin() - 1}, ${g}–${s} +++ ${home(S.flags[W]).name} takes the series +++ GG EZ +++ Experts confirm: skill issue +++ ${name(L)} has left the chat +++`
     : `${name(W)} wins game ${S.gi + 1} +++ Series: ${name(W)} ${g} : ${s} ${name(L)} +++ GG EZ +++ Experts confirm: skill issue +++ ${name(L)} still in denial +++`;
   $("bt-tk1").textContent = tk; $("bt-tk2").textContent = tk;
   const cols = baitColours(S.flags[W]);
-  $("bt-cf").innerHTML = Array.from({ length: 42 }, (_, i) => `<i style="left:${(Math.random() * 100).toFixed(1)}%;--c:${cols[i % 3]};--s:${(2.4 + Math.random() * 1.8).toFixed(2)}s;--d:${(Math.random() * 1.6).toFixed(2)}s;--x:${(Math.random() * 160 - 80).toFixed(0)}px;--rot:${(Math.random() * 900 - 450).toFixed(0)}deg"></i>`).join("");
+  $("bt-cf").innerHTML = Array.from({ length: 42 }, (_, i) => `<i${winter && i % 2 ? ' class="fl"' : ""} style="left:${(Math.random() * 100).toFixed(1)}%;--c:${cols[i % 3]};--s:${(2.4 + Math.random() * 1.8).toFixed(2)}s;--d:${(Math.random() * 1.6).toFixed(2)}s;--x:${(Math.random() * 160 - 80).toFixed(0)}px;--rot:${(Math.random() * 900 - 450).toFixed(0)}deg"></i>`).join("");
   const el = $("bait");
   el.classList.remove("play"); el.hidden = false; void el.offsetWidth; el.classList.add("play");
   document.documentElement.classList.add("baiting");
@@ -1211,14 +1258,18 @@ $("len").addEventListener("pointermove", e => {
 });
 $("modes").addEventListener("click", e => { const b = e.target.closest("button"); if (!b || b.disabled) return; S.mode = b.dataset.m || null; haptic(); render(); });
 // Egg: five quick taps on the setup globe sail to Null Island (0°N 0°E), where nobody lives, then back home.
+// In Winter they sail to the North Pole instead.
+function eggSpot(winter) {
+  return winter ? { ll: [0, 90], lat: 90, flag: "🎅", label: "North Pole · Santa’s workshop" } : { ll: [0, 0], lat: 0, flag: "🛟", label: "Null Island · pop. 0" };
+}
 let nullTaps = 0, nullTapT = null, nullBackT = null;
 $("hero-globe").addEventListener("click", () => {
   clearTimeout(nullTapT); nullTapT = setTimeout(() => { nullTaps = 0; }, 900);
   if (++nullTaps < 5 || !G.hero || !GEO.ok) return;
   nullTaps = 0; haptic();
-  const g = G.hero;
-  g.pins = [{ ll: [0, 0], flag: "🛟", label: () => "Null Island · pop. 0" }]; g.arc = null;
-  g.fly({ lon: 0, lat: 0, k: 1.6 }, g.fr(), reduceMotion() ? 0 : 1400);
+  const g = G.hero, e = eggSpot(winterOn());
+  g.pins = [{ ll: e.ll, flag: e.flag, label: () => e.label }]; g.arc = null;
+  g.fly({ lon: 0, lat: e.lat, k: 1.6 }, g.fr(), reduceMotion() ? 0 : 1400);
   clearTimeout(nullBackT); nullBackT = setTimeout(drawHero, 4500);
 });
 $("geo-retry").addEventListener("click", async () => { if (!GEO.done) return; GEO.done = false; render(); await loadGeo(); drawIcons(true); render(); });
