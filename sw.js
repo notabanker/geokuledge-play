@@ -1,7 +1,7 @@
 // GeoKuledge offline cache. Change VERSION whenever any file changes: phones then fetch the
 // new set in the background and switch to it on the next launch.
-const VERSION = "geokuledge-6";
-const FILES = ["./", "index.html", "app.js", "countries.js", "bank.js", "bank2.js", "bank3.js", "manifest.webmanifest",
+const VERSION = "geokuledge-7";
+const FILES = ["./", "index.html", "app.js", "countries.js", "bank.js", "bank2.js", "bank3.js", "winter.js", "manifest.webmanifest",
   "fonts/plus-jakarta-sans-700.woff2",
   "vendor/d3-array.min.js", "vendor/d3-geo.min.js", "vendor/topojson-client.min.js",
   "data/world.json", "data/states.json",
