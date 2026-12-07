@@ -390,6 +390,7 @@ function drawPin(ctx, x, y, code, r) {
   ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.fillStyle = "#fff"; ctx.fill();
   ctx.restore();
   ctx.font = `${Math.round(r * 1.12)}px ${EMOJI_FONT}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = "#000";   // Safari paints a colour emoji through the current fill: the globe's shading gradient hid the flag
   ctx.fillText(/^[\w-]+$/.test(code) ? emoji(code) : code, x, y + r * .07);   // a country code, or an emoji as is
 }
 function makeGlobe(canvas, mini = false) {
